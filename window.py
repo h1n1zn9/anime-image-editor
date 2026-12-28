@@ -125,12 +125,22 @@ def ocr_image(reader, path: str) -> tuple[str, float]:
     return " ".join(it[3] for it in items), sum(it[4] for it in items) / len(items)
 
 
+OCR_LOG_HEADER = ["原檔名", "新檔名", "OCR原始文字", "平均信心", "狀態"]
+
+
+def append_ocr_log_row(f, row):
+    """停止按鈕可能強制終止程序，每筆都要在處理下一張前落盤。"""
+    csv.writer(f).writerow([sanitize_csv_cell(c) for c in row])
+    f.flush()
+    os.fsync(f.fileno())
+
+
 def write_ocr_log(log_csv: str, log_rows: list[list]):
     """寫入防公式注入的 OCR 紀錄 CSV"""
     with open(log_csv, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(["原檔名", "新檔名", "OCR原始文字", "平均信心", "狀態"])
-        w.writerows([sanitize_csv_cell(c) for c in row] for row in log_rows)
+        append_ocr_log_row(f, OCR_LOG_HEADER)
+        for row in log_rows:
+            append_ocr_log_row(f, row)
 
 
 # =====================================================
@@ -180,11 +190,18 @@ def worker_ocr_rename(base_dir: str):
         print("pic 資料夾內沒有可辨識的圖片。")
         return
 
-    use_gpu = torch.cuda.is_available()
-    print(f"載入 EasyOCR 模型中（裝置：{'GPU' if use_gpu else 'CPU'}，共 {len(files)} 張圖片）...")
-    reader = easyocr.Reader(["ch_tra", "en"], gpu=use_gpu, verbose=False)
-    log_rows = []
     try:
+        log_file = open(log_csv, "w", newline="", encoding="utf-8-sig")
+    except PermissionError:
+        print("⚠ 無法寫入 ocr_log.csv，請先關閉該檔案再執行。未更名任何圖片。")
+        return
+
+    with log_file:
+        append_ocr_log_row(log_file, OCR_LOG_HEADER)
+        use_gpu = torch.cuda.is_available()
+        print(f"載入 EasyOCR 模型中（裝置：{'GPU' if use_gpu else 'CPU'}，共 {len(files)} 張圖片）...")
+        reader = easyocr.Reader(["ch_tra", "en"], gpu=use_gpu, verbose=False)
+
         for i, fname in enumerate(files, 1):
             old_path = os.path.join(pic_dir, fname)
             ext = os.path.splitext(fname)[1].lower()
@@ -192,39 +209,34 @@ def worker_ocr_rename(base_dir: str):
             try:
                 raw, conf = ocr_image(reader, old_path)
             except Exception as e:
+                append_ocr_log_row(log_file, [fname, "", "", 0, "錯誤"])
                 print(f"  ❌ 辨識失敗：{e}")
-                log_rows.append([fname, "", "", 0, "錯誤"])
                 continue
 
             name = clean_ocr_text(raw)
             if not name:
+                append_ocr_log_row(log_file, [fname, fname, raw, f"{conf:.2f}", "略過"])
                 print("  ⚠ 無有效文字，保留原檔名")
-                log_rows.append([fname, fname, raw, f"{conf:.2f}", "略過"])
                 continue
             low = conf < MIN_AVG_CONF or bool(RE_DIGIT_MID.search(name))
             if low:
                 name = sanitize_filename_stem(REVIEW_PREFIX + name, max_len=MAX_LEN + len(REVIEW_PREFIX))
             if fname == f"{name}{ext}":
+                append_ocr_log_row(log_file, [fname, fname, raw, f"{conf:.2f}", "待檢查" if low else "未變更"])
                 print(f"  → 檔名不變：{fname} (信心 {conf:.2f})")
-                log_rows.append([fname, fname, raw, f"{conf:.2f}", "待檢查" if low else "未變更"])
                 continue
 
             new_path = unique_target_path(pic_dir, name, ext, old_path=old_path)
             try:
                 os.rename(old_path, new_path)
             except OSError as e:
+                append_ocr_log_row(log_file, [fname, fname, raw, f"{conf:.2f}", "更名失敗"])
                 print(f"  ⚠ 更名失敗 ({fname})：{e}")
-                log_rows.append([fname, fname, raw, f"{conf:.2f}", "更名失敗"])
                 continue
             new_fname = os.path.basename(new_path)
+            append_ocr_log_row(log_file, [fname, new_fname, raw, f"{conf:.2f}", "待檢查" if low else "OK"])
             print(f"  → {new_fname} (信心 {conf:.2f})")
-            log_rows.append([fname, new_fname, raw, f"{conf:.2f}", "待檢查" if low else "OK"])
-    finally:
-        try:
-            write_ocr_log(log_csv, log_rows)
-            print("---------執行完畢，紀錄已存到 ocr_log.csv---------")
-        except PermissionError:
-            print("⚠ 執行完畢，但無法寫入 ocr_log.csv（請先關閉開啟該檔案的程式）")
+    print("---------執行完畢，紀錄已存到 ocr_log.csv---------")
 
 
 def dispatch_cli_if_requested():
