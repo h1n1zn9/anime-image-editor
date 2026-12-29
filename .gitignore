@@ -8,6 +8,15 @@ __pycache__/
 build/
 dist/
 *.spec
+!動畫圖編輯器.spec
 ocr_log.csv
 file_list.txt
 pic/
+
+*.exe
+ocr_cache.sqlite*
+ocr_log.prev.csv
+undo_history.json
+config.json
+*.bak
+*.egg-info/

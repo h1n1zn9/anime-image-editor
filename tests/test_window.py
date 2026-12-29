@@ -6,7 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -64,6 +67,7 @@ class TestWindowHelpers(unittest.TestCase):
             # Same file (case-insensitive on Windows) returns exact candidate without suffixing
             self.assertEqual(window.unique_target_path(tmp, "CLIP", ".png", old_path=p1), os.path.join(tmp, "CLIP.png"))
 
+    @unittest.skipUnless(Image, "Pillow")
     def test_ocr_image_zero_height_guard(self):
         class FakeReader:
             def readtext(self, _arr):
@@ -91,7 +95,8 @@ class TestWindowHelpers(unittest.TestCase):
                 Path(abs_py).write_bytes(b"real")
 
                 env_patch = {"PATH": os.pathsep.join([".", fake_rel_dir, abs_dir]), "LOCALAPPDATA": ""}
-                with mock.patch.object(window, "IS_FROZEN", True), \
+                with mock.patch.object(window, "RESOURCE_DIR", os.path.join(tmp, "_MEI")), \
+                     mock.patch.object(window, "IS_FROZEN", True), \
                      mock.patch.dict(os.environ, env_patch, clear=False):
                     found = window.find_python_executable()
                 self.assertEqual(found, abs_py)

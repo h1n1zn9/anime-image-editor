@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anime-image-editor"
+version = "2.0.0"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = ["anime_editor"]
+py-modules = ["window"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[project.optional-dependencies]
+gpu = ["torch>=2", "torchvision", "easyocr>=1.7"]
+rapid = ["rapidocr-onnxruntime"]
+build = ["pyinstaller>=6.12"]
