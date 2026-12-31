@@ -20,7 +20,8 @@ def dispatch_cli_if_requested(argv=None):
     parser = argparse.ArgumentParser(description="Anime Image Editor 2.0")
     parser.add_argument("command", nargs="?", choices=TASKS)
     parser.add_argument("--task", choices=TASKS)
-    parser.add_argument("--base-dir", default=str(Path(sys.argv[0]).resolve().parent))
+    entry = sys.executable if getattr(sys, "frozen", False) else sys.argv[0]
+    parser.add_argument("--base-dir", default=str(Path(entry).resolve().parent))
     parser.add_argument("--pic-dir")
     parser.add_argument("--engine",choices=("auto","easyocr","winocr","rapidocr"))
     parser.add_argument("--dry-run",action="store_true")

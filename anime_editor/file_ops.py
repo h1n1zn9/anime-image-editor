@@ -21,23 +21,31 @@ def list_pic_files(pic_dir: str, exts: tuple[str, ...] | None = None, exclude_sk
         )
 
 
+class ReservedTargets(set):
+    """Store case-insensitive keys once per target for large batches."""
+    def add(self, path):
+        super().add(os.path.abspath(path).lower())
+
+
 def unique_target_path(folder: str, stem: str, ext: str, old_path: str | None = None, reserved_targets=None) -> str:
     """產生不衝突的目標路徑；若僅大小寫差異（同一檔案）則直接回傳該路徑"""
     old_norm = os.path.normcase(os.path.abspath(old_path)) if old_path else None
     candidate = os.path.join(folder, f"{stem}{ext}")
     n = 2
-    def reserved(path):
-        return reserved_targets and (
-            path in reserved_targets or os.path.basename(path) in reserved_targets
-            or os.path.normcase(os.path.abspath(path)) in reserved_targets
-        )
+    if not isinstance(reserved_targets, ReservedTargets):
+        keys = ReservedTargets()
+        for path in reserved_targets or ():
+            keys.add(path if os.path.dirname(path) else os.path.join(folder, path))
+        reserved_targets = keys
 
-    while os.path.lexists(candidate) or reserved(candidate):
-        if old_norm and os.path.normcase(os.path.abspath(candidate)) == old_norm:
+    while True:
+        absolute = os.path.abspath(candidate)
+        if absolute.lower() not in reserved_targets and (
+            not os.path.lexists(candidate) or os.path.normcase(absolute) == old_norm
+        ):
             return candidate
         candidate = os.path.join(folder, f"{stem}_{n}{ext}")
         n += 1
-    return candidate
 
 
 
@@ -178,7 +186,7 @@ def undo_last_rename(base_dir, pic_dir=None):
 
 def batch_rename_pic_files(pic_dir, transform_fn, exts=IMAGE_EXTS, history_path=None,
                            label="", dry_run=False, cancel_event=None, log_cb=None):
-    reserved, ops, skipped = set(), [], []
+    reserved, ops, skipped = ReservedTargets(), [], []
     for name in list_pic_files(pic_dir, exts):
         if cancel_event and cancel_event.is_set():
             return RenameReport(skipped=["取消"])
@@ -188,7 +196,7 @@ def batch_rename_pic_files(pic_dir, transform_fn, exts=IMAGE_EXTS, history_path=
             skipped.append(name)
             continue
         target = unique_target_path(pic_dir, new, ext, os.path.join(pic_dir, name), reserved)
-        reserved.add(os.path.normcase(os.path.abspath(target)))
+        reserved.add(target)
         ops.append(RenameOp(name, os.path.basename(target)))
         if log_cb:
             log_cb(f"{name} → {ops[-1].new_name}")

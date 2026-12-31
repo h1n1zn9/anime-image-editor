@@ -14,7 +14,7 @@ import csv
 import os
 from .config import EditorConfig, OCR_LOG_HEADER, OCR_EXTS
 from .text_utils import sanitize_csv_cell, merge_ocr_boxes, clean_ocr_text, RE_DIGIT_MID, make_s2t_converter, sanitize_filename_stem
-from .file_ops import list_pic_files, unique_target_path, _move, record_completed, RenameOp
+from .file_ops import list_pic_files, unique_target_path, _move, record_completed, RenameOp, ReservedTargets
 
 def append_ocr_log_row(f, row):
     """停止按鈕可能強制終止程序，每筆都要在處理下一張前落盤。"""
@@ -241,7 +241,7 @@ def run_ocr_pipeline(base_dir, cfg=None, pic_dir=None, dry_run=False, engine=Non
                cfg.height_ratio, cfg.cjk_min_conf, cfg.ascii_min_conf, cfg.bilingual_cjk_only)
         completed = []
         stack.callback(record_completed, folder, completed, base/"undo_history.json")
-        reserved = set()
+        reserved = ReservedTargets()
 
         def prepare(name):
             try:
@@ -305,7 +305,7 @@ def run_ocr_pipeline(base_dir, cfg=None, pic_dir=None, dry_run=False, engine=Non
                     if low:
                         stem = sanitize_filename_stem(cfg.review_prefix+stem, cfg.max_len+len(cfg.review_prefix))
                     target = unique_target_path(folder, stem, Path(name).suffix, folder/name, reserved)
-                    reserved.add(os.path.normcase(os.path.abspath(target)))
+                    reserved.add(target)
                     new = Path(target).name
                     status = "待檢查" if low else "未變更" if new==name else "OK"
                     if not dry_run and new != name:

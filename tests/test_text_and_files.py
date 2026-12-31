@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from anime_editor.config import EditorConfig
 from anime_editor.file_ops import (RenameOp, apply_rename_plan, undo_last_rename,
-    batch_rename_pic_files, export_filelist, find_duplicate_images)
+    batch_rename_pic_files, unique_target_path, export_filelist, find_duplicate_images)
 from anime_editor.text_utils import clean_ocr_text, sanitize_filename_stem, merge_ocr_boxes
 
 try:
@@ -57,6 +57,19 @@ class Files(unittest.TestCase):
         self.assertEqual([o.new_name for o in preview.ops],["同.png","同_2.png"])
         self.assertEqual(batch_rename_pic_files(self.pic,lambda s:"同").ops,preview.ops)
         self.assertTrue((self.pic/"a.txt").exists())
+
+    def test_case_insensitive_reservations(self):
+        for reserved in ({"TITLE.PNG"}, {str(self.pic/"TITLE.PNG")}):
+            target = unique_target_path(self.pic, "title", ".png", reserved_targets=reserved)
+            self.assertEqual(Path(target).name, "title_2.png")
+        transform = {"a": "Title", "b": "title"}.__getitem__
+        with patch.object(os.path, "normcase", side_effect=os.fspath):
+            preview = batch_rename_pic_files(self.pic, transform, dry_run=True)
+            report = batch_rename_pic_files(self.pic, transform)
+        self.assertEqual([op.new_name for op in preview.ops], ["Title.png", "title_2.png"])
+        self.assertEqual(report.failed, [])
+        self.assertEqual(report.ops, preview.ops)
+        self.assertEqual(undo_last_rename(self.base).restored, 2)
 
     def test_swap(self):
         self.assertEqual(apply_rename_plan(self.pic,self.swap).renamed,2)

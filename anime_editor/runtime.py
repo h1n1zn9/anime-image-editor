@@ -1,5 +1,6 @@
 import json
-from contextlib import redirect_stdout
+from collections import deque
+from contextlib import redirect_stdout, suppress
 from pathlib import Path
 from .config import EditorConfig
 
@@ -123,7 +124,9 @@ def run_warm_worker_loop():
         engine = signature = None
 
     requests = queue.Queue()
-    cancelled = threading.Event()
+    # Include queued work so a cancel arriving before dequeue is not lost.
+    pending = deque()
+    pending_lock = threading.Lock()
 
     def commands():
         # Blocking CRT stdin reads can stall DLL loads on Windows. Read only
@@ -158,9 +161,14 @@ def run_warm_worker_loop():
             except ValueError:
                 message = {}
             if isinstance(message,dict) and message.get("cmd") == "cancel":
-                cancelled.set()
+                with pending_lock:
+                    if pending:
+                        pending[0].set()
             else:
-                requests.put(line)
+                token = threading.Event()
+                with pending_lock:
+                    pending.append(token)
+                requests.put((line, token))
                 if isinstance(message,dict) and message.get("cmd")=="shutdown":
                     break
         requests.put(None)
@@ -168,7 +176,7 @@ def run_warm_worker_loop():
     with redirect_stdout(sys.stderr):
         threading.Thread(target=receive,daemon=True).start()
         try:
-            for line in iter(requests.get, None):
+            for line, cancelled in iter(requests.get, None):
                 try:
                     request = json.loads(line)
                     cmd = request["cmd"]
@@ -200,14 +208,17 @@ def run_warm_worker_loop():
                         result = "pong"
                     else:
                         raise ValueError(cmd)
-                    cancelled.clear()
-                    emit(type="done",result=result)
-                    if cmd == "shutdown":
-                        break
                 except Exception as exc:
                     unload()
-                    cancelled.clear()
-                    emit(type="error",error=str(exc))
+                    response = dict(type="error", error=str(exc))
+                else:
+                    response = dict(type="done", result=result)
+                finally:
+                    with pending_lock:
+                        pending.popleft()
+                emit(**response)
+                if response["type"] == "done" and cmd == "shutdown":
+                    break
         finally:
             unload()
 
@@ -219,10 +230,13 @@ class WarmWorkerClient:
         self.python = python_executable
         self.proc = None
         self.lock = threading.Lock()
+        self._stdin_lock = threading.Lock()
+        self._active = None
 
     def _start(self):
         if self.proc and self.proc.poll() is None:
             return
+        self._stop()
         script = Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent.parent))/"window.py"
         python = self.python
         if not python:
@@ -232,53 +246,83 @@ class WarmWorkerClient:
         if not python:
             raise RuntimeError("Python >=3.10 required")
         self.proc = subprocess.Popen([python,str(script),"warm-worker"],env=build_clean_child_env(),
-                                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf8",
+                                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                     text=True,encoding="utf8",
                                      creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
 
+    def _send(self, proc, **message):
+        # Caller holds _stdin_lock across both write and flush.
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+
     def request(self, cmd, event_cb=None, **kwargs):
+        if cmd == "shutdown":
+            return self.shutdown()
         with self.lock:
             self._start()
             proc = self.proc
+            completed = False
             try:
                 if isinstance(kwargs.get('config'), EditorConfig):
                     kwargs['config'] = vars(kwargs['config'])
-                proc.stdin.write(json.dumps(dict(cmd=cmd,base_dir=self.base,**kwargs))+"\n")
-                proc.stdin.flush()
+                with self._stdin_lock:
+                    self._send(proc, cmd=cmd, base_dir=self.base, **kwargs)
+                    self._active = proc
                 for line in proc.stdout:
                     event = json.loads(line)
                     if event["type"]=="done":
-                        if cmd=="shutdown":
-                            proc.wait(timeout=5)
-                            self._stop()
+                        completed = True
                         return event["result"]
                     if event["type"]=="error":
                         raise RuntimeError(event["error"])
                     if event_cb:
                         event_cb(event)
                 raise RuntimeError("Worker stopped")
-            except BaseException:
-                self._stop()
-                raise
+            finally:
+                with self._stdin_lock:
+                    self._active = None
+                if not completed:
+                    self._stop()
 
     def cancel(self):
-        proc = self.proc
-        if proc and self.lock.locked() and proc.poll() is None:
-            try:
-                proc.stdin.write(json.dumps({"cmd":"cancel"})+"\n")
-                proc.stdin.flush()
+        with self._stdin_lock:
+            proc = self._active
+            if proc is None or proc.poll() is not None:
                 return
-            except OSError:
-                pass
-        self._stop()
+            try:
+                self._send(proc, cmd="cancel")
+            except (OSError, ValueError):
+                # Only the request thread may close its reader.
+                terminate_process_tree(proc)
 
     def _stop(self):
         proc, self.proc = self.proc, None
         if proc:
-            terminate_process_tree(proc)
-            proc.stdin.close()
-            proc.stdout.close()
+            try:
+                if proc.poll() is None:
+                    terminate_process_tree(proc)
+            finally:
+                with self._stdin_lock, suppress(OSError):
+                    proc.stdin.close()
+                proc.stdout.close()
 
-    def shutdown(self):
-        if self.proc:
-            self.request("shutdown")
+    def shutdown(self, timeout=3.0):
+        if not self.lock.acquire(timeout=timeout):
+            proc = self.proc
+            if proc:
+                terminate_process_tree(proc)
+            return
+        try:
+            proc = self.proc
+            if proc and proc.poll() is None:
+                with self._stdin_lock:
+                    self._send(proc, cmd="shutdown")
+                proc.wait(timeout=timeout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            try:
+                self._stop()
+            finally:
+                self.lock.release()
 
